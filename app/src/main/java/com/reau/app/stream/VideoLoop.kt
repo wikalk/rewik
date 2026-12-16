@@ -403,6 +403,7 @@ internal class VideoLoop(
                         firstFrameConfirmed = dash.firstFrameConfirmed,
                         // Over the hot ceiling the faster pace of the light screens goes out and the window's line says thermal=HOT.
                         thermalOk = ThermalCeiling.allows(status, g.profileFps, settings.ceilingFps),
+                        thermalCapFps = ThermalCeiling.capFor(status, settings.ceilingFps),
                         link = runCatching { link() }.getOrNull(),
                         navSample = runCatching { navSample() }.getOrNull(),
                         // The heat stops the faster pace from the first sign of it ('moderate'): the heat has only the steps of ThermalCeiling under the fixed 6 fps.

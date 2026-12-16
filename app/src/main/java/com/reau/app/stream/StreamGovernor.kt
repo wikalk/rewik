@@ -85,6 +85,8 @@ internal class StreamGovernor(
         val fpsTestAsked: Int? = null,
         /** The factor the keyframe's size regulator ([com.reau.app.dash.video.KeyframeCap]) holds the bitrate at, for `idrcap=` at the end of the window's line; null with it off (no field). */
         val keyframeCapFactor: Double? = null,
+        /** Live thermal ceiling; null preserves the upstream behaviour for synthetic polls. */
+        val thermalCapFps: Int? = null,
     )
 
     /**
@@ -169,6 +171,7 @@ internal class StreamGovernor(
 
     /** The full pace on an even step, like every rate. */
     private val fullFps = DashConfig.snapStreamFps(fullFps)
+    private val thermalPace = ThermalPaceLimiter(this.fullFps)
     private val maneuverProfile = ManeuverProfile()
     private val speedProfile = SpeedProfile()
     private var navTier: QualityTier? = null
@@ -219,7 +222,7 @@ internal class StreamGovernor(
     private val profileBBps: Int get() = profileBBitrateBps ?: activeBitrateBps
 
     /** The bitrate the stream should be at now: profile B's while the pace is B's ([paceKind]), else the active one. */
-    private fun wantedBitrateBps(): Int = if (paceKind() == PaceBitrateLog.Kind.B) profileBBps else activeBitrateBps
+    private fun wantedBitrateBps(): Int = if (paceKind() == PaceBitrateLog.Kind.B || (testFps == null && thermalPace.isRestricted)) profileBBps else activeBitrateBps
 
     /**
      * A [Action.SetBitrate] when the pace moved into or out of profile B and B has its own bitrate ([profileBBitrateBps]); with none, never (B keeps A's bitrate, as before).
@@ -231,7 +234,7 @@ internal class StreamGovernor(
         if (wanted == bitrateBps) return emptyList()
         val before = bitrateBps
         bitrateBps = wanted
-        val which = if (paceKind() == PaceBitrateLog.Kind.B) "profile B, lighter" else "profile ${paceKind().label}"
+        val which = if (testFps == null && thermalPace.isRestricted) "thermal, lighter" else if (paceKind() == PaceBitrateLog.Kind.B) "profile B, lighter" else "profile ${paceKind().label}"
         return listOf(Action.Log("bitrate ${before / 1000} -> ${wanted / 1000} kbps ($which)"), Action.SetBitrate(wanted))
     }
 
@@ -239,7 +242,7 @@ internal class StreamGovernor(
      * The pace of the stream now: the FPS test card's when it is on ([testFps]: it is above the profiles, the light screens and so, in the compositor, the rest, to
      * measure the dash at the pace chosen), else the profile's, or the light screens' on a light screen.
      */
-    val fps: Int get() = testFps ?: if (lightOn) LightScreen.fps(profileFps, lightScreenFps) else profileFps
+    val fps: Int get() = testFps ?: thermalPace.limit(if (lightOn) LightScreen.fps(profileFps, lightScreenFps) else profileFps)
 
     /** The pace the debug build's FPS test card forces, null while it is off; set by [useTestRate] (the loop at the start, every poll after). */
     var testFps: Int? = null
@@ -327,12 +330,15 @@ internal class StreamGovernor(
         // The frames and bytes of this poll were sent at the pace in force before it changes anything.
         paceLog.add(paceKind(), fps, p.framesOut, p.bytesOut, p.nowMs)
         if (p.compositor.drawn > 0) lastPictureAtMs = p.nowMs
+        val previousCap = thermalPace.cap
+        p.thermalCapFps?.let { thermalPace.update(it, p.nowMs) }
         val testChange = useTestRate(p.fpsTest, p.fpsTestAsked)
         val lightChange = updateLight(p)
         val moving = lastPictureAtMs?.let { p.nowMs - it < MOTION_HOLD_MS } ?: false
         val full = DashLogic.fullRate(moving, p.firstFrameConfirmed)
         val tierChange = updateNavOverride(p.navSample, p.nowMs)
         val actions = mutableListOf<Action>()
+        if (previousCap != thermalPace.cap) actions += Action.Log("live thermal pace: $previousCap -> ${thermalPace.cap} fps")
         tierChange?.let { actions += it }
         lightChange?.let { actions += it }
         testChange?.let { actions += it }
