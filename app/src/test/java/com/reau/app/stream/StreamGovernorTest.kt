@@ -35,6 +35,7 @@ class StreamGovernorTest {
         keyPacketsMax: Int = 0,
         tickWaitsMs: List<Double> = emptyList(),
         lightScreen: Boolean = false,
+        thermalCapFps: Int? = null,
     ): List<Action> {
         nowMs += POLL_MS
         return onPoll(
@@ -44,6 +45,7 @@ class StreamGovernorTest {
                 framesOut = framesOut, bytesOut = bytesOut, lateFrames = 0, encodeNs = framesOut * 8_000_000L,
                 dashAcks = acks, firstFrameConfirmed = confirmed, thermalOk = thermalOk, navSample = navSample,
                 keyframes = keyframes, keyBytesMax = keyBytesMax, keyPacketsMax = keyPacketsMax, lightScreen = lightScreen,
+                thermalCapFps = thermalCapFps,
             ),
             // The stats text's own second (StreamGovernorStatsTest) is not what these tests are about.
         ).filterNot { it is Action.Stats }
@@ -116,6 +118,25 @@ class StreamGovernorTest {
         val g = governor(clockSlowPercent = 5)
         assertEquals(Action.SetPace(DashCompositor.Pace(250, 250, 5)), g.start(nowMs).first())
         assertEquals(listOf(Action.SetPace(DashCompositor.Pace(62, 250, 5))), g.poll(confirmed = true))
+    }
+
+    @Test
+    fun `a hot running stream reduces its pace without rebuilding the encoder`() {
+        val g = StreamGovernor(6, bitrateCeilingBps = 400_000, profileBBitrateBps = 200_000)
+        g.start(nowMs)
+        g.poll()
+        val hot = g.poll(thermalCapFps = 4, thermalOk = false)
+        assertEquals(4, g.fps)
+        assertTrue(hot.any { it is Action.SetPace })
+        assertTrue(hot.contains(Action.SetBitrate(200_000)))
+        assertTrue(hot.none { it is Action.Rebuild })
+        g.poll(thermalCapFps = 6)
+        assertEquals(4, g.fps)
+        nowMs += 30_000L
+        val cool = g.poll(thermalCapFps = 6)
+        assertEquals(6, g.fps)
+        assertTrue(cool.contains(Action.SetBitrate(400_000)))
+        assertTrue(cool.none { it is Action.Rebuild })
     }
 
     // ── bitrate ────────────────────────────────────────────────────────────────────────────────────────────
